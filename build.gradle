@@ -3,10 +3,23 @@ plugins {
     id 'org.mvplugins.multiverse-plugin' version '1.2.2'
 }
 
+// Arbor fork: Gradle runs on Java 21+, the toolchain compiles with Java 25 (Arbor-re API level).
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
 group = 'org.mvplugins.multiverse.inventories'
 description = 'Multiverse-Inventories'
 
 repositories {
+    // Arbor fork: locally published Multiverse-Core fork.
+    maven {
+        name = 'mvLocalMaven'
+        url = uri('D:/gz/mv-local-maven')
+    }
+
     maven {
         name = "helpchatRepoReleases"
         url = uri("https://repo.helpch.at/releases/")
@@ -24,14 +37,15 @@ repositories {
 }
 
 configure(apiDependencies) {
-    serverApiVersion = '1.21.10-R0.1-SNAPSHOT'
-    mockBukkitServerApiVersion = '1.21'
-    mockBukkitVersion = '4.98.0'
+    // Arbor fork: compile against the Paper API level that Arbor-re ships (MC 26.2).
+    serverApiVersion = '26.2.build.135-stable'
+    mockBukkitServerApiVersion = '26.2'
+    mockBukkitVersion = '4.117.0'
 }
 
 dependencies {
     // Core
-    externalPlugin 'org.mvplugins.multiverse.core:multiverse-core:5.3.0'
+    externalPlugin 'org.mvplugins.multiverse.core:multiverse-core:local'
 
     // Config
     shadowed 'com.dumptruckman.minecraft:JsonConfiguration:1.2-SNAPSHOT'

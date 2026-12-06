@@ -6,6 +6,7 @@ import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.DefaultEventPriority;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.EventMethod;
 import org.mvplugins.multiverse.core.dynamiclistener.annotations.IgnoreIfCancelled;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.core.world.WorldManager;
 import org.mvplugins.multiverse.external.vavr.control.Try;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
@@ -27,7 +28,6 @@ import org.mvplugins.multiverse.inventories.profile.data.PlayerProfile;
 import org.mvplugins.multiverse.inventories.profile.container.ProfileContainer;
 import org.mvplugins.multiverse.inventories.profile.group.WorldGroupManager;
 import org.mvplugins.multiverse.inventories.share.Sharables;
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
 import org.bukkit.entity.Entity;
@@ -48,7 +48,6 @@ import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.inventory.InventoryHolder;
 import org.mvplugins.multiverse.external.jakarta.inject.Inject;
 import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
-import org.mvplugins.multiverse.inventories.util.FutureNow;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -118,34 +117,41 @@ final class ShareHandleListener implements MVInvListener {
         // Just in case AsyncPlayerPreLoginEvent was still the old name
         verifyCorrectPlayerName(player.getUniqueId(), player.getName());
 
-        final GlobalProfile globalProfile = FutureNow.get(profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)));
-        if (globalProfile.shouldLoadOnLogin()) {
-            new ReadOnlyShareHandler(inventories, player).handleSharing();
-        }
-        globalProfile.setLoadOnLogin(false);
-        verifyCorrectWorld(player, player.getWorld().getName(), globalProfile);
-        profileDataSource.updateGlobalProfile(globalProfile);
+        // 原实现用 FutureNow 在玩家区域线程上阻塞等待档案读取，可能卡住整个区域。
+        // 改为异步读取完成后跳回玩家实体线程执行分享处理与状态写入。
+        profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)).thenAccept(globalProfile -> {
+            Schedulers.onEntity(player, () -> {
+                if (globalProfile.shouldLoadOnLogin()) {
+                    new ReadOnlyShareHandler(inventories, player).handleSharing();
+                }
+                globalProfile.setLoadOnLogin(false);
+                verifyCorrectWorld(player, player.getWorld().getName(), globalProfile);
+            });
+            profileDataSource.updateGlobalProfile(globalProfile);
+        });
     }
 
     private void verifyCorrectPlayerName(UUID uuid, String name) {
-        FutureNow.get(profileDataSource.getExistingGlobalProfile(GlobalProfileKey.of(uuid, name))).peek(globalProfile -> {
-            if (globalProfile.getLastKnownName().equals(name)) {
-                return;
-            }
+        // 档案改名迁移只涉及数据源，异步完成即可，不必阻塞调用线程（可能是区域线程）
+        profileDataSource.getExistingGlobalProfile(GlobalProfileKey.of(uuid, name)).thenAccept(maybeGlobalProfile ->
+                maybeGlobalProfile.peek(globalProfile -> {
+                    if (globalProfile.getLastKnownName().equals(name)) {
+                        return;
+                    }
 
-            // Data must be migrated
-            Logging.info("Player %s changed name from '%s' to '%s'. Attempting to migrate playerdata...",
-                    uuid, globalProfile.getLastKnownName(), name);
-            try {
-                profileDataSource.migratePlayerProfileName(globalProfile.getLastKnownName(), name);
-            } catch (IOException e) {
-                Logging.severe("An error occurred while trying to migrate playerdata.");
-                e.printStackTrace();
-            }
-            globalProfile.setLastKnownName(name);
-            profileDataSource.updateGlobalProfile(globalProfile);
-            Logging.info("Migration complete!");
-        });
+                    // Data must be migrated
+                    Logging.info("Player %s changed name from '%s' to '%s'. Attempting to migrate playerdata...",
+                            uuid, globalProfile.getLastKnownName(), name);
+                    try {
+                        profileDataSource.migratePlayerProfileName(globalProfile.getLastKnownName(), name);
+                    } catch (IOException e) {
+                        Logging.severe("An error occurred while trying to migrate playerdata.");
+                        e.printStackTrace();
+                    }
+                    globalProfile.setLastKnownName(name);
+                    profileDataSource.updateGlobalProfile(globalProfile);
+                    Logging.info("Migration complete!");
+                }));
     }
 
     /**
@@ -287,13 +293,13 @@ final class ShareHandleListener implements MVInvListener {
             return;
         }
         final Player player = event.getPlayer();
-        Bukkit.getScheduler().runTaskLater(
-                inventories,
-                () -> verifyCorrectWorld(
-                        player,
-                        player.getWorld().getName(),
-                        FutureNow.get(profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)))),
-                2L);
+        // 复活后延迟 2 tick 校验世界归属；档案读取先异步完成，再跳回玩家实体线程，避免在区域线程上阻塞
+        profileDataSource.getGlobalProfile(GlobalProfileKey.of(player)).thenAccept(globalProfile ->
+                player.getScheduler().runDelayed(
+                        inventories,
+                        scheduled -> verifyCorrectWorld(player, player.getWorld().getName(), globalProfile),
+                        null,
+                        2L));
     }
 
     @EventMethod

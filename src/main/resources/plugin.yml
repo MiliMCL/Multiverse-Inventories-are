@@ -5,5 +5,7 @@ api-version: 1.13
 authors: ['dumptruckman', 'benwoo1110']
 website: 'https://modrinth.com/plugin/multiverse-inventories'
 description: 'Lets players have separate inventories per world!'
+# Arbor-re（Folia 系）区域线程模型声明，缺失会导致平台拒绝加载插件
+folia-supported: true
 depend: ['Multiverse-Core']
 softdepend: [LuckPerms, PlaceholderAPI, MultiInv, WorldInventories, PerWorldInventory]

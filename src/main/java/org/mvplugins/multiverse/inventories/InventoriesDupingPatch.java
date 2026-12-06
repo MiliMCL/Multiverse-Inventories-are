@@ -1,10 +1,11 @@
 package org.mvplugins.multiverse.inventories;
 
-import java.util.HashMap;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event.Result;
@@ -51,8 +52,14 @@ final class InventoriesDupingPatch {
         return patch;
     }
 
-    private int updateTimeoutsTaskId = -1;
-    private final Map<UUID, Integer> timeouts = new HashMap<>();
+    /** 当前自续期任务句柄，用于禁用时取消。 */
+    private ScheduledTask updateTimeoutsTask;
+
+    /** 冷却表由区域线程的事件写入、全局 tick 计时任务读写，必须使用并发容器。 */
+    private final Map<UUID, Integer> timeouts = new ConcurrentHashMap<>();
+
+    /** 是否已禁用，防止计时任务在取消边缘再次自续期。 */
+    private volatile boolean disabled;
 
     private final Listener listener = new Listener() {
         @EventHandler(priority = EventPriority.MONITOR)
@@ -67,7 +74,7 @@ final class InventoriesDupingPatch {
 
         @EventHandler(priority = EventPriority.MONITOR)
         public void onPlayerWorldChange(PlayerChangedWorldEvent event) {
-            if (updateTimeoutsTaskId != -1) { // Only when enabled
+            if (!disabled) { // Only when enabled
                 timeouts.put(event.getPlayer().getUniqueId(), SLOT_TIMEOUT);
             }
         }
@@ -91,17 +98,35 @@ final class InventoriesDupingPatch {
      */
     public void enable(Plugin plugin) {
         Bukkit.getPluginManager().registerEvents(this.listener, plugin);
-        this.updateTimeoutsTaskId = Bukkit.getScheduler().runTaskTimer(
-                plugin, new UpdateTimeoutsTask(), 1, 1).getTaskId();
+        // CraftScheduler.runTaskTimer 在 Arbor-re 上无条件抛异常，改用全局区域调度器自续期。
+        this.scheduleUpdateTimeouts(plugin);
+    }
+
+    /**
+     * 在全局 tick 线程上安排一次冷却递减，完成后自行续期，等价原 runTaskTimer 每 1 tick 的周期。
+     *
+     * @param plugin 所属插件
+     */
+    private void scheduleUpdateTimeouts(Plugin plugin) {
+        this.updateTimeoutsTask = Bukkit.getGlobalRegionScheduler().runDelayed(plugin, task -> {
+            this.updateTimeoutsTask = null;
+            if (this.disabled) {
+                return;
+            }
+            new UpdateTimeoutsTask().run();
+            this.scheduleUpdateTimeouts(plugin);
+        }, 1L);
     }
 
     /**
      * Disables this patch, cancelling any registered listeners and tasks
      */
     public void disable() {
-        if (this.updateTimeoutsTaskId != -1) {
-            Bukkit.getScheduler().cancelTask(this.updateTimeoutsTaskId);
-            this.updateTimeoutsTaskId = -1;
+        this.disabled = true;
+        ScheduledTask task = this.updateTimeoutsTask;
+        if (task != null) {
+            task.cancel();
+            this.updateTimeoutsTask = null;
         }
         this.timeouts.clear();
     }

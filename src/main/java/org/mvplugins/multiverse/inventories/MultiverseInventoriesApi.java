@@ -19,7 +19,8 @@ import java.util.Objects;
  */
 public final class MultiverseInventoriesApi {
 
-    private static MultiverseInventoriesApi instance;
+    /** 由 onEnable/onDisable 写入、可能从其他线程读取，使用 volatile 保证可见性。 */
+    private static volatile MultiverseInventoriesApi instance;
 
     static void init(@NotNull MultiverseInventories multiverseInventories) {
         if (instance != null) {

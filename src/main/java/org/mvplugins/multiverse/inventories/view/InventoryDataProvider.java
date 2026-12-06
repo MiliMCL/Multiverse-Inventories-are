@@ -9,6 +9,7 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.ApiStatus;
 import org.jvnet.hk2.annotations.Service;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.external.jakarta.inject.Inject;
 import org.mvplugins.multiverse.external.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.external.jetbrains.annotations.Nullable;
@@ -81,18 +82,69 @@ public final class InventoryDataProvider {
         }
 
         Player onlineTarget = targetPlayer.getPlayer();
-        // Ensure onlineTarget is not null and their current world matches the requested worldName
-        if (onlineTarget != null && onlineTarget.getWorld().getName().equalsIgnoreCase(worldName)) {
-            return loadInventoryDataFromPlayer(onlineTarget, worldName);
-        }
-        // If online but in a different world, or getPlayer() returned null, fall through to stored data logic
-        if (onlineTarget != null) {
-            Logging.fine("Player " + targetPlayer.getName() + " is online but in world " + onlineTarget.getWorld().getName() + ". Loading stored data for " + worldName + ".");
-        } else {
+        if (onlineTarget == null) {
             Logging.warning("Player " + targetPlayer.getName() + " is online but getPlayer() returned null. Falling back to stored data.");
+            return loadInventoryDataFromProfileStorage(targetPlayer, worldName);
         }
-        // If the player is offline or online in a different world, or live data failed, load from Multiverse-Inventories' stored profiles
-        return loadInventoryDataFromProfileStorage(targetPlayer, worldName);
+
+        // 实时背包、血量、位置等属于实体状态，命令线程（全局 tick）不能直接读取。
+        // 先切到目标玩家的实体线程再决定取实时数据还是回退到档案数据。
+        CompletableFuture<PlayerInventoryData> result = new CompletableFuture<>();
+        boolean scheduled = Schedulers.onEntity(onlineTarget, () -> {
+            try {
+                if (!onlineTarget.isOnline()) {
+                    loadStoredData(targetPlayer, worldName, result);
+                    return;
+                }
+                if (onlineTarget.getWorld().getName().equalsIgnoreCase(worldName)) {
+                    loadInventoryDataFromPlayer(onlineTarget, worldName)
+                            .whenComplete((data, error) -> completeResult(result, data, error));
+                    return;
+                }
+                Logging.fine("Player " + targetPlayer.getName() + " is online but in world "
+                        + onlineTarget.getWorld().getName() + ". Loading stored data for " + worldName + ".");
+                loadStoredData(targetPlayer, worldName, result);
+            } catch (Throwable throwable) {
+                result.completeExceptionally(throwable);
+            }
+        });
+        if (!scheduled) {
+            // 玩家实体已失效，按离线回退到档案数据
+            return loadInventoryDataFromProfileStorage(targetPlayer, worldName);
+        }
+        return result;
+    }
+
+    /**
+     * 以异步方式把档案数据载入给定结果 future，避免在实体线程上阻塞等待文件 IO。
+     *
+     * @param targetPlayer 目标玩家
+     * @param worldName    世界名
+     * @param result       承载结果的 future
+     */
+    private void loadStoredData(
+            OfflinePlayer targetPlayer,
+            String worldName,
+            CompletableFuture<PlayerInventoryData> result
+    ) {
+        loadInventoryDataFromProfileStorage(targetPlayer, worldName)
+                .whenComplete((data, error) -> completeResult(result, data, error));
+    }
+
+    /**
+     * 用异步结果完成给定的 future。
+     *
+     * @param result 目标 future
+     * @param data   成功时的数据
+     * @param error  失败原因
+     * @param <T>    数据类型
+     */
+    private static <T> void completeResult(CompletableFuture<T> result, T data, Throwable error) {
+        if (error != null) {
+            result.completeExceptionally(error);
+        } else {
+            result.complete(data);
+        }
     }
 
     private CompletableFuture<PlayerInventoryData> loadInventoryDataFromPlayer(
@@ -277,35 +329,45 @@ public final class InventoryDataProvider {
             @NotNull ItemStack[] newArmor,
             ItemStack newOffHand
     ) {
-        // If the target player is online, update their live inventory
-        if (!targetPlayer.isOnline()) {
-            // force appy inv data on join
-            profileDataSource.getGlobalProfile(GlobalProfileKey.of(targetPlayer))
-                    .thenAccept(globalProfile -> globalProfile.setLoadOnLogin(true));
-            return;
-        }
-
         Player onlinePlayer = targetPlayer.getPlayer();
         if (onlinePlayer == null) {
-            // this should never happen as we already check if player is online
+            // 离线玩家：标记为登录时重新加载背包
+            markLoadOnLogin(targetPlayer);
             return;
         }
 
-        // Check if the online player is in the world whose inventory was modified
-        // This is important to avoid overwriting their current inventory if they are in a different world
-        if (!onlinePlayer.getWorld().getName().equalsIgnoreCase(worldName)) {
-            Logging.info("Player " + onlinePlayer.getName() + " is online but in a different world (" + onlinePlayer.getWorld().getName() + "), not updating live inventory.");
-            return;
-        }
+        // 文件 IO 回调可能位于异步线程，实体的 isOnline/getWorld/背包读写必须回到该玩家的实体线程；
+        // 否则会触碰区域线程校验或读到过期状态。
+        Schedulers.onEntity(onlinePlayer, () -> {
+            if (!onlinePlayer.isOnline()) {
+                markLoadOnLogin(targetPlayer);
+                return;
+            }
 
-        // Run Bukkit API calls on the main thread
-        Bukkit.getScheduler().runTask(inventories, () -> {
+            // Check if the online player is in the world whose inventory was modified
+            // This is important to avoid overwriting their current inventory if they are in a different world
+            if (!onlinePlayer.getWorld().getName().equalsIgnoreCase(worldName)) {
+                Logging.info("Player " + onlinePlayer.getName() + " is online but in a different world (" + onlinePlayer.getWorld().getName() + "), not updating live inventory.");
+                return;
+            }
+
             onlinePlayer.getInventory().setContents(newContents);
             onlinePlayer.getInventory().setArmorContents(newArmor);
             onlinePlayer.getInventory().setItemInOffHand(newOffHand);
             onlinePlayer.updateInventory(); // Ensure client sees changes
             Logging.info("Updated live inventory for online player " + onlinePlayer.getName() + " in world " + worldName);
         });
+    }
+
+    /**
+     * 标记目标玩家登录时重新加载背包数据。
+     *
+     * @param targetPlayer 目标玩家
+     */
+    private void markLoadOnLogin(OfflinePlayer targetPlayer) {
+        // force apply inv data on join
+        profileDataSource.getGlobalProfile(GlobalProfileKey.of(targetPlayer))
+                .thenAccept(globalProfile -> globalProfile.setLoadOnLogin(true));
     }
 
     private CompletableFuture<Void> writeInventoryDataToProfile(

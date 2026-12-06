@@ -17,6 +17,7 @@ import org.bukkit.event.EventPriority;
 import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
 
 public final class WorldGroup {
@@ -31,10 +32,10 @@ public final class WorldGroup {
     private String spawnWorld = null;
     private EventPriority spawnPriority = EventPriority.NORMAL;
 
-    // calculated values
-    private MatcherGroup matcherGroup = new MatcherGroup();
-    private Set<String> applicableWorlds = new LinkedHashSet<>();
-    private Shares applicableShares = Sharables.noneOf();
+    // calculated values：会被配置命令线程重算、被区域线程读取，采用 volatile + 并发容器避免可见性与竞态
+    private volatile MatcherGroup matcherGroup = new MatcherGroup();
+    private volatile Set<String> applicableWorlds = ConcurrentHashMap.newKeySet();
+    private volatile Shares applicableShares = Sharables.noneOf();
 
     WorldGroup(
             final WorldGroupManager worldGroupManager,
@@ -238,8 +239,8 @@ public final class WorldGroup {
         this.matcherGroup = new MatcherGroup(configWorlds);
         this.applicableWorlds = Bukkit.getWorlds().stream().map(World::getName)
                 .map(String::toLowerCase)
-                .filter(matcherGroup::matches)
-                .collect(Collectors.toSet());
+                .filter(this.matcherGroup::matches)
+                .collect(Collectors.toCollection(() -> ConcurrentHashMap.newKeySet()));
     }
 
     void addApplicableWorld(String worldName) {

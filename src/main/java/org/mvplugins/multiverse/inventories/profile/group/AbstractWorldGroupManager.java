@@ -25,12 +25,11 @@ import org.bukkit.World;
 import org.mvplugins.multiverse.inventories.util.MVInvi18n;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.replace;
 
@@ -41,7 +40,8 @@ import static org.mvplugins.multiverse.core.locale.message.MessageReplacement.re
 abstract sealed class AbstractWorldGroupManager implements WorldGroupManager permits YamlWorldGroupManager {
 
     static final String DEFAULT_GROUP_NAME = "default";
-    protected final Map<String, WorldGroup> groupNamesMap = new LinkedHashMap<>();
+    /** 分组名到分组的映射，会被配置命令线程与区域线程读写，使用并发容器。 */
+    protected final Map<String, WorldGroup> groupNamesMap = new ConcurrentHashMap<>();
     protected final MultiverseInventories plugin;
     protected final MVCommandManager commandManager;
     protected final InventoriesConfig inventoriesConfig;

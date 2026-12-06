@@ -808,8 +808,10 @@ public final class Sharables implements Shares {
 
         //todo use 1.21.11+ Registry lookup for gamerule instead of getByName
         @SuppressWarnings("unchecked")
-        Option<GameRule<Boolean>> rule = Try.of(() -> Option.of((GameRule<Boolean>) GameRule.getByName("announceAdvancements"))
-                .getOrElse(() -> (GameRule<Boolean>) GameRule.getByName("minecraft:show_advancement_messages")))
+        // MC 26.2 的 GameRule.getByName 签名为 <T> GameRule<T>，直接强转到 GameRule<Boolean> 会被推断为
+        // GameRule<Object> 而报“不兼容的类型”；先经 GameRule<?> 通配类型再做未检查转换，语义不变。
+        Option<GameRule<Boolean>> rule = Try.of(() -> Option.of((GameRule<Boolean>) (GameRule<?>) GameRule.getByName("announceAdvancements"))
+                .getOrElse(() -> (GameRule<Boolean>) (GameRule<?>) GameRule.getByName("minecraft:show_advancement_messages")))
                 .toOption();
         announceAdvancementsRule = rule;
     }

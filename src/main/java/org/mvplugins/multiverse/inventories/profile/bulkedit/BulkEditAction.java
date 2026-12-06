@@ -1,18 +1,18 @@
 package org.mvplugins.multiverse.inventories.profile.bulkedit;
 
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.ApiStatus;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.inventories.MultiverseInventories;
 import org.mvplugins.multiverse.inventories.profile.ProfileDataSource;
 import org.mvplugins.multiverse.inventories.profile.key.GlobalProfileKey;
 
 import java.util.Arrays;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 
 @ApiStatus.Experimental
 public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits GlobalProfileClearAction, PlayerFileAction, PlayerProfileAction {
@@ -30,7 +30,8 @@ public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits 
     public CompletableFuture<BulkEditResult> execute() {
         BulkEditResult bulkEditResult = new BulkEditResult();
         List<K> targetKeys = aggregateKeys();
-        Set<Player> onlinePlayers = new HashSet<>();
+        // 由命令线程填充、完成回调线程遍历，采用并发集合
+        Set<Player> onlinePlayers = ConcurrentHashMap.newKeySet();
         return CompletableFuture.allOf(targetKeys.stream()
                 .map(key -> {
                     Player player = key.getOnlinePlayer();
@@ -46,9 +47,9 @@ public sealed abstract class BulkEditAction<K extends GlobalProfileKey> permits 
                             });
                 })
                 .toArray(CompletableFuture[]::new))
-                .thenRun(() ->
-                        Bukkit.getScheduler().runTask(inventories, () ->
-                                onlinePlayers.forEach(this::updateOnlinePlayerNow)))
+                .thenRun(() -> onlinePlayers.forEach(player ->
+                        // 批量操作后逐一切回各玩家实体线程刷新背包，不能用全局调度器统一动实体状态
+                        Schedulers.onEntity(player, () -> updateOnlinePlayerNow(player))))
                 .thenApply(ignore -> bulkEditResult);
     }
 

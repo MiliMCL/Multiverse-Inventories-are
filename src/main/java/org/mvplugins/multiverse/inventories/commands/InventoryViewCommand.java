@@ -8,6 +8,7 @@ import org.bukkit.inventory.Inventory;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.core.command.MVCommandIssuer;
 import org.mvplugins.multiverse.core.locale.message.Message;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.core.world.MultiverseWorld;
 import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
 import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
@@ -87,10 +88,9 @@ final class InventoryViewCommand extends InventoriesCommand {
             @NotNull String worldName) {
     inventoryDataProvider.loadPlayerInventoryData(targetPlayer, worldName)
             .thenAccept(playerInventoryData -> {
-                //  Ensure GUI operations run on the main thread
-                Bukkit.getScheduler().runTask(inventories, () -> {
-                    createAndOpenGUI(issuer, player, targetPlayer, worldName, playerInventoryData);
-                }); // End of Bukkit.getScheduler().runTask()
+                // 数据加载在异步线程完成，打开 GUI 涉及玩家背包/窗口，必须回到该玩家的实体线程
+                Schedulers.onEntity(player, () ->
+                        createAndOpenGUI(issuer, player, targetPlayer, worldName, playerInventoryData));
             })
             .exceptionally(throwable -> {
                 // This block runs if an exception occurs during data loading

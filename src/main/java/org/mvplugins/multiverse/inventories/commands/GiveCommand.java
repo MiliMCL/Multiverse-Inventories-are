@@ -11,6 +11,7 @@ import org.jetbrains.annotations.Nullable;
 import org.jvnet.hk2.annotations.Service;
 import org.mvplugins.multiverse.core.command.MVCommandIssuer;
 import org.mvplugins.multiverse.core.utils.REPatterns;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.core.world.MultiverseWorld;
 import org.mvplugins.multiverse.external.acf.commands.annotation.CommandCompletion;
 import org.mvplugins.multiverse.external.acf.commands.annotation.CommandPermission;
@@ -84,18 +85,37 @@ final class GiveCommand extends InventoriesCommand {
 
         // Giving online player in same world
         Player onlinePlayer = player.getPlayer();
-        if (onlinePlayer != null
-                && world.getName().equals(onlinePlayer.getWorld().getName())
-                && ProfileTypes.forPlayer(onlinePlayer).equals(profileType)) {
-            onlinePlayer.getInventory().addItem(itemStack);
-            issuer.sendInfo(MVInvi18n.GIVE_SUCCESS,
-                    replace("{player}").with(player.getName()),
-                    replace("{amount}").with(itemStack.getAmount()),
-                    replace("{item}").with(itemStack),
-                    replace("{world}").with(world.getName()));
+        if (onlinePlayer == null) {
+            giveToStoredProfile(issuer, player, world, profileType, itemStack);
             return;
         }
 
+        // 命令由核心延迟到全局 tick 执行，但世界/游戏模式/背包是实体状态，必须回到该玩家实体线程判定与修改
+        Schedulers.onEntity(onlinePlayer, () -> {
+            if (world.getName().equals(onlinePlayer.getWorld().getName())
+                    && ProfileTypes.forPlayer(onlinePlayer).equals(profileType)) {
+                onlinePlayer.getInventory().addItem(itemStack);
+                issuer.sendInfo(MVInvi18n.GIVE_SUCCESS,
+                        replace("{player}").with(player.getName()),
+                        replace("{amount}").with(itemStack.getAmount()),
+                        replace("{item}").with(itemStack),
+                        replace("{world}").with(world.getName()));
+                return;
+            }
+            giveToStoredProfile(issuer, player, world, profileType, itemStack);
+        });
+    }
+
+    /**
+     * 向档案中写入物品（玩家离线或不在目标世界/档案类型时走此路径）。
+     */
+    private void giveToStoredProfile(
+            MVCommandIssuer issuer,
+            OfflinePlayer player,
+            MultiverseWorld world,
+            ProfileType profileType,
+            @NotNull ItemStack itemStack
+    ) {
         SingleShareReader.of(inventories, player, world.getName(), profileType, Sharables.INVENTORY)
                 .read()
                 .thenCompose(inventory -> updatePlayerInventory(issuer, player, world, profileType, inventory, itemStack))

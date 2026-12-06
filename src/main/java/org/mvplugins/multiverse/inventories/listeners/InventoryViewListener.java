@@ -1,7 +1,6 @@
 package org.mvplugins.multiverse.inventories.listeners;
 
 import com.dumptruckman.minecraft.util.Logging;
-import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
@@ -125,12 +124,13 @@ final class InventoryViewListener implements MVInvListener {
                 event.getAction() == InventoryAction.PICKUP_HALF ||
                 event.getAction() == InventoryAction.PICKUP_ONE ||
                 event.getAction() == InventoryAction.PICKUP_SOME) {
-            Bukkit.getScheduler().runTaskLater(inventories, () -> {
+            // 回填涉及 GUI 栏位读写，延迟 1 tick 并在点击玩家的实体线程上执行
+            player.getScheduler().runDelayed(inventories, scheduled -> {
                 // After Bukkit processes the click, if the slot is now empty, put the filler back.
                 if (event.getInventory().getItem(clickedSlot) == null || event.getInventory().getItem(clickedSlot).getType() == Material.AIR) {
                     event.getInventory().setItem(clickedSlot, inventoryGUIHelper.createFillerItemForSlot(clickedSlot, true));
                 }
-            }, 1L);
+            }, null, 1L);
         }
     }
 
@@ -176,13 +176,17 @@ final class InventoryViewListener implements MVInvListener {
         }
 
         // After a drag, check if any special slots became empty and replace with filler
-        Bukkit.getScheduler().runTaskLater(inventories, () -> {
+        if (!(event.getWhoClicked() instanceof Player player)) {
+            return;
+        }
+        // 延迟 1 tick 并在拖动玩家的实体线程上回填
+        player.getScheduler().runDelayed(inventories, scheduled -> {
             for (int slot : event.getRawSlots()) {
                 if ((slot >= 36 && slot <= 40) && (event.getInventory().getItem(slot) == null || event.getInventory().getItem(slot).getType() == Material.AIR)) {
                     event.getInventory().setItem(slot, inventoryGUIHelper.createFillerItemForSlot(slot, true)); // Use helper
                 }
             }
-        }, 1L); // Run one tick later
+        }, null, 1L); // Run one tick later
     }
 
     // Event handler for InventoryCloseEvent to save changes

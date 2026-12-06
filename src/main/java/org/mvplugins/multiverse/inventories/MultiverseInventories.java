@@ -6,6 +6,7 @@ import org.jetbrains.annotations.NotNull;
 import org.mvplugins.multiverse.core.config.CoreConfig;
 import org.mvplugins.multiverse.core.destination.DestinationsProvider;
 import org.mvplugins.multiverse.core.module.MultiverseModule;
+import org.mvplugins.multiverse.core.utils.Schedulers;
 import org.mvplugins.multiverse.core.utils.StringFormatter;
 import org.mvplugins.multiverse.inventories.command.MVInvCommandConditions;
 import org.mvplugins.multiverse.inventories.command.MVInvCommandPermissions;
@@ -242,7 +243,10 @@ public class MultiverseInventories extends MultiverseModule {
             return;
         }
 
-        this.getServer().getScheduler().runTaskLater(this, () -> {
+        // Arbor-re 的 CraftScheduler 已禁用全部同步任务接口，这里改用核心调度门面。
+        // submit 在插件启用阶段若已处于全局 tick 线程会直接内联执行，否则延迟一个 tick 到全局 tick；
+        // 首跑建组与冲突检查只涉及配置与世界枚举，无区域实体访问。
+        Schedulers.submit(() -> {
             // Create initial World Group for first run IF NO GROUPS EXIST
             if (inventoriesConfig.get().getFirstRun()) {
                 Logging.info("First run!");
@@ -255,7 +259,7 @@ public class MultiverseInventories extends MultiverseModule {
             }
             worldGroupManager.get().checkForConflicts()
                     .sendConflictIssue(commandManagerProvider.get().getConsoleCommandIssuer());
-        }, 1L);
+        });
     }
 
     /**
